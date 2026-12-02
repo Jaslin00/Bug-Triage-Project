@@ -1,8 +1,6 @@
 // ─── Centralized API Client ────────────────────────────────────────────────────
 
-// The backend API is expected to run locally on port 8001 by default (see EMPLOYEE_API_DOCUMENTATION).
-// You can override this value using the NEXT_PUBLIC_API_BASE_URL env var.
-export const API_BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://127.0.0.1:8001"
+export const API_BASE_URL = "http://localhost:8000"
 
 function getToken(): string | null {
     if (typeof window === "undefined") return null

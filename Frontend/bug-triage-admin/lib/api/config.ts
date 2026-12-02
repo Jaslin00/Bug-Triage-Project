@@ -1,5 +1,5 @@
 export const API_CONFIG = {
-    BASE_URL: process.env.NEXT_PUBLIC_API_BASE_URL || 'http://127.0.0.1:8001',
+    BASE_URL: process.env.NEXT_PUBLIC_API_BASE_URL || 'http://localhost:8000',
     TIMEOUT: 30000,
 } as const
 
@@ -28,6 +28,7 @@ export const ENDPOINTS = {
 
     // Projects
     PROJECTS: '/projects',
+    PROJECT_BY_ID: (id: number) => `/admin/projects/${id}`,
 
     // Settings
     SETTINGS: '/admin/settings',
