@@ -8,6 +8,8 @@ import { Search, Plus, Github, Calendar, TrendingUp } from "lucide-react"
 import { projectService } from "@/lib/api/services/project.service"
 import type { Project } from "@/lib/api/types"
 import { AddProjectDialog } from "@/components/dialogs/add-project-dialog"
+import { DeleteProjectDialog } from "@/components/dialogs/delete-project-dialog"
+import { Trash2 } from "lucide-react"
 
 export default function ProjectsPage() {
     const [projects, setProjects] = useState<Project[]>([])
@@ -15,6 +17,8 @@ export default function ProjectsPage() {
     const [error, setError] = useState<string | null>(null)
     const [searchQuery, setSearchQuery] = useState("")
     const [showAddDialog, setShowAddDialog] = useState(false)
+    const [showDeleteDialog, setShowDeleteDialog] = useState(false)
+    const [selectedProject, setSelectedProject] = useState<Project | null>(null)
 
     useEffect(() => {
         loadProjects()
@@ -176,6 +180,17 @@ export default function ProjectsPage() {
                                         <Github size={16} className="mr-2" />
                                         View Repo
                                     </Button>
+                                    <Button
+                                        variant="outline"
+                                        size="sm"
+                                        className="border-red-500/50 text-red-500 hover:bg-red-500/10 bg-transparent px-3"
+                                        onClick={() => {
+                                            setSelectedProject(project)
+                                            setShowDeleteDialog(true)
+                                        }}
+                                    >
+                                        <Trash2 size={16} />
+                                    </Button>
                                 </div>
                             </CardContent>
                         </Card>
@@ -185,6 +200,14 @@ export default function ProjectsPage() {
 
             {/* Add Project Dialog */}
             <AddProjectDialog open={showAddDialog} onOpenChange={setShowAddDialog} onSuccess={loadProjects} />
+
+            {/* Delete Project Dialog */}
+            <DeleteProjectDialog 
+                project={selectedProject} 
+                open={showDeleteDialog} 
+                onOpenChange={setShowDeleteDialog} 
+                onSuccess={loadProjects} 
+            />
         </div>
     )
 }

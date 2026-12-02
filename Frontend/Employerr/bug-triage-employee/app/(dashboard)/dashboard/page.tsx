@@ -6,6 +6,12 @@ import { TrendingUp, AlertCircle, Loader2 } from "lucide-react"
 import { getMyTasks, updateTaskStatus } from "@/lib/tasks"
 import { useNotifications } from "@/hooks/use-notifications"
 import type { ProjectWithTasks, TaskStatus } from "@/lib/types"
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog"
+import { Button } from "@/components/ui/button"
+import { Input } from "@/components/ui/input"
+import { Label } from "@/components/ui/label"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
+import { Plus } from "lucide-react"
 
 // ─── Types ─────────────────────────────────────────────────────────────────────
 type SprintStatus = "To Do" | "Doing" | "Done" | "Review"
@@ -63,6 +69,24 @@ const columnDotColour: Record<SprintStatus, string> = {
   Doing: "bg-yellow-500",
   Done: "bg-green-500",
   Review: "bg-purple-500",
+}
+
+// ─── Local cache helpers ───────────────────────────────────────────────────────
+const LOCAL_TASKS_KEY = "local_sprint_tasks"
+
+function getLocalTasks(): SprintItem[] {
+  if (typeof window === "undefined") return []
+  try {
+    const raw = localStorage.getItem(LOCAL_TASKS_KEY)
+    return raw ? (JSON.parse(raw) as SprintItem[]) : []
+  } catch {
+    return []
+  }
+}
+
+function saveLocalTasks(tasks: SprintItem[]): void {
+  if (typeof window === "undefined") return
+  localStorage.setItem(LOCAL_TASKS_KEY, JSON.stringify(tasks))
 }
 
 // ─── Confirmation Dialog ───────────────────────────────────────────────────────
@@ -136,7 +160,7 @@ export default function DashboardPage() {
         const data = await getMyTasks()
         setProjects(data)
         // Flatten all tasks from all projects into sprint items
-        const items: SprintItem[] = data.flatMap((proj) =>
+        const apiItems: SprintItem[] = data.flatMap((proj) =>
           proj.tasks.map((t) => ({
             id: `#${t.id}`,
             issueId: t.id,
@@ -146,9 +170,14 @@ export default function DashboardPage() {
             projectName: proj.project_name,
           }))
         )
-        setSprintData(items)
+        // Merge locally-cached tasks
+        const localItems = getLocalTasks()
+        setSprintData([...localItems, ...apiItems])
       } catch (err) {
         setTasksError(err instanceof Error ? err.message : "Failed to load tasks")
+        // Even on API error, still show locally-cached tasks
+        const localItems = getLocalTasks()
+        if (localItems.length > 0) setSprintData(localItems)
       } finally {
         setIsTasksLoading(false)
       }
@@ -166,7 +195,7 @@ export default function DashboardPage() {
     : 0
 
   const statsData = [
-    { title: "Open Issues", value: String(openCount), change: `${doingCount} in progress`, icon: AlertCircle, color: "text-blue-500" },
+    { title: "Open Issues", value: String(openCount), change: `${sprintData.length} total · ${doingCount} in progress`, icon: AlertCircle, color: "text-blue-500" },
     { title: "In Review", value: String(reviewCount), change: "Awaiting review", icon: "🔀", color: "text-purple-500" },
     { title: "Completed", value: String(doneCount), change: "Tasks done", icon: "🎯", color: "text-orange-500" },
     { title: "Efficiency", value: `${efficiency}%`, change: "Done / total tasks", icon: TrendingUp, color: "text-green-500" },
@@ -205,14 +234,23 @@ export default function DashboardPage() {
       prev.map((c) => (c.id === pending.id ? { ...c, status: pending.to } : c))
     )
     setPending(null)
-    // Persist to API
+
     const card = prevData.find((c) => c.id === pending.id)
     if (card) {
-      try {
-        await updateTaskStatus(card.issueId, sprintStatusToApi(pending.to))
-      } catch {
-        // Revert on failure
-        setSprintData(prevData)
+      // Local tasks have large Date.now() IDs — persist to cache, not API
+      const isLocalTask = card.issueId > 1_000_000_000_000
+      if (isLocalTask) {
+        const localTasks = getLocalTasks().map((t) =>
+          t.id === card.id ? { ...t, status: pending.to } : t
+        )
+        saveLocalTasks(localTasks)
+      } else {
+        try {
+          await updateTaskStatus(card.issueId, sprintStatusToApi(pending.to))
+        } catch {
+          // Revert on failure
+          setSprintData(prevData)
+        }
       }
     }
   }, [pending, sprintData])
@@ -263,7 +301,16 @@ export default function DashboardPage() {
             <h2 className="text-xl font-bold text-white mb-6 flex items-center gap-2">
               <span className="text-2xl">📋</span>
               Sprint Board
-              <span className="ml-2 text-xs text-gray-500 font-normal italic">drag cards between columns</span>
+              <span className="ml-2 text-xs text-gray-500 font-normal italic mr-auto">drag cards between columns</span>
+              <CreateTaskDialog projects={projects} onTaskCreated={(newItem: SprintItem) => {
+                setSprintData(prev => {
+                  const updated = [newItem, ...prev]
+                  // Keep local cache in sync
+                  const localTasks = getLocalTasks()
+                  saveLocalTasks([newItem, ...localTasks])
+                  return updated
+                })
+              }} />
             </h2>
 
             {/* Loading / Error states */}
@@ -427,5 +474,113 @@ export default function DashboardPage() {
         </div>
       </div>
     </>
+  )
+}
+function CreateTaskDialog({ projects, onTaskCreated }: { projects: ProjectWithTasks[], onTaskCreated: (task: any) => void }) {
+  const [open, setOpen] = useState(false)
+  const [title, setTitle] = useState("")
+  const [priority, setPriority] = useState("MEDIUM")
+  const [projectId, setProjectId] = useState<string>("")
+
+  useEffect(() => {
+    if (projects.length > 0 && !projectId) {
+      setProjectId(String(projects[0].project_id))
+    }
+  }, [projects, projectId])
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!title.trim()) return
+
+    const localId = Date.now()
+    const newItem: SprintItem = {
+      id: `#${localId}`,
+      issueId: localId,
+      title: title.trim(),
+      status: "To Do",
+      priority,
+      projectName: projects.find(p => String(p.project_id) === projectId)?.project_name || "Local Task",
+    }
+
+    onTaskCreated(newItem)
+    setOpen(false)
+    setTitle("")
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={setOpen}>
+      <DialogTrigger asChild>
+        <Button size="sm" className="bg-blue-600 hover:bg-blue-700 h-8 gap-1.5 px-3">
+          <Plus className="w-4 h-4" />
+          <span>Create Task</span>
+        </Button>
+      </DialogTrigger>
+      <DialogContent className="bg-[#151b2e] border-gray-700 text-white sm:max-w-[425px]">
+        <DialogHeader>
+          <DialogTitle>Create New Task</DialogTitle>
+        </DialogHeader>
+        <form onSubmit={handleSubmit} className="space-y-4 py-4">
+          <div className="space-y-2">
+            <Label htmlFor="title" className="text-gray-400">Task Title</Label>
+            <Input
+              id="title"
+              placeholder="What needs to be done?"
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              className="bg-[#1c2540] border-gray-700 text-white placeholder:text-gray-500"
+              required
+            />
+          </div>
+          <div className="grid grid-cols-2 gap-4">
+            <div className="space-y-2">
+              <Label className="text-gray-400">Priority</Label>
+              <Select value={priority} onValueChange={setPriority}>
+                <SelectTrigger className="bg-[#1c2540] border-gray-700 text-white">
+                  <SelectValue placeholder="Priority" />
+                </SelectTrigger>
+                <SelectContent className="bg-[#1c2540] border-gray-700 text-white">
+                  <SelectItem value="LOW">Low</SelectItem>
+                  <SelectItem value="MEDIUM">Medium</SelectItem>
+                  <SelectItem value="HIGH">High</SelectItem>
+                  <SelectItem value="CRITICAL">Critical</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="space-y-2">
+              <Label className="text-gray-400">Project</Label>
+              <Select value={projectId} onValueChange={setProjectId}>
+                <SelectTrigger className="bg-[#1c2540] border-gray-700 text-white">
+                  <SelectValue placeholder="Project" />
+                </SelectTrigger>
+                <SelectContent className="bg-[#1c2540] border-gray-700 text-white">
+                  {projects.map(p => (
+                    <SelectItem key={p.project_id} value={String(p.project_id)}>
+                      {p.project_name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          </div>
+          <div className="pt-4 flex justify-end gap-3">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setOpen(false)}
+              className="border-gray-700 text-gray-400 hover:bg-gray-800"
+            >
+              Cancel
+            </Button>
+            <Button
+              type="submit"
+              disabled={!title.trim()}
+              className="bg-blue-600 hover:bg-blue-700 text-white min-w-[100px]"
+            >
+              Create Task
+            </Button>
+          </div>
+        </form>
+      </DialogContent>
+    </Dialog>
   )
 }

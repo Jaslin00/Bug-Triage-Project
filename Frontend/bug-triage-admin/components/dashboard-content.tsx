@@ -252,7 +252,7 @@ export function DashboardContent() {
                   <th className="text-left py-3 px-4 text-sm font-medium text-[#94a3b8]">Role</th>
                   <th className="text-left py-3 px-4 text-sm font-medium text-[#94a3b8]">Status</th>
                   <th className="text-left py-3 px-4 text-sm font-medium text-[#94a3b8]">Efficiency Score</th>
-                  <th className="text-left py-3 px-4 text-sm font-medium text-[#94a3b8]">Actions</th>
+
                 </tr>
               </thead>
               <tbody>
@@ -314,11 +314,7 @@ export function DashboardContent() {
                         <span className="text-white">{employee.efficiency_score}%</span>
                       </div>
                     </td>
-                    <td className="py-4 px-4">
-                      <button className="text-[#3b82f6] hover:text-[#2563eb] text-sm font-medium">
-                        View
-                      </button>
-                    </td>
+
                   </tr>
                 ))}
               </tbody>

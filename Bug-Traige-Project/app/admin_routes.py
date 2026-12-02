@@ -588,3 +588,34 @@ def sync_github_issues(
     
     db.commit()
     return APIResponse(message=f"Synced {synced} new issues from GitHub.", data={"synced": synced})
+
+# ==================== PROJECTS ====================
+
+@router.delete("/projects/{project_id}", response_model=APIResponse)
+def delete_project(
+    project_id: int,
+    current_user: UserDB = Depends(get_current_admin_user),
+    db: Session = Depends(get_db)
+):
+    """Delete a project and all its associated issues"""
+    project = db.query(ProjectDB).filter(ProjectDB.id == project_id).first()
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    
+    # Delete associated issues first
+    db.query(IssueAssignmentDB).filter(IssueAssignmentDB.project_id == project_id).delete()
+    
+    db.delete(project)
+    db.commit()
+    
+    # Log activity
+    activity = ActivityDB(
+        actor_name=current_user.username,
+        action="deleted project",
+        target=project.name,
+        target_type="project"
+    )
+    db.add(activity)
+    db.commit()
+    
+    return APIResponse(message="Project and all associated issues deleted successfully.", data=None)
