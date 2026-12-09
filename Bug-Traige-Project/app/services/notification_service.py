@@ -11,8 +11,7 @@ class ConnectionManager:
         # (An employee might have multiple tabs/devices open)
         self.active_connections: Dict[int, List[WebSocket]] = {}
 
-    async def connect(self, employee_id: int, websocket: WebSocket):
-        await websocket.accept()
+    def connect(self, employee_id: int, websocket: WebSocket):
         if employee_id not in self.active_connections:
             self.active_connections[employee_id] = []
         self.active_connections[employee_id].append(websocket)

@@ -160,6 +160,7 @@ export interface DashboardPerformance {
 }
 
 export interface SprintBoard {
+    review: Issue[]
     todo: Issue[]
     doing: Issue[]
     done: Issue[]

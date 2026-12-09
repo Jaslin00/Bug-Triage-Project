@@ -85,8 +85,8 @@ project/
 
 💻 Installation
 -> Clone Repository
-git clone https://github.com/your-username/bug-triage-system.git
-cd bug-triage-system
+git clone https://github.com/Jaslin00/Bug-Triage-Project.git
+cd Bug-Triage-Project/Bug-Traige-Project
 -> Create Virtual Environment
 python -m venv venv
 -> Activate Environment
@@ -94,7 +94,24 @@ venv\Scripts\activate
 -> Install Dependencies
 pip install -r requirements.txt
 -> Run Application Server
-uvicorn app.main:app --reload --port 8001
+uvicorn app.main:app --reload --port 8000
 
 -> API Documentation
 http://127.0.0.1:8000/docs
+
+### Running the current version
+
+Start the backend from `Bug-Traige-Project/`. Install its requirements, set
+`JWT_SECRET_KEY` to a private random value of at least 32 characters, and keep
+that value consistent across restarts. Generate one with
+`python -c "import secrets; print(secrets.token_urlsafe(48))"`.
+Run `python -m app.provision_admin` in that directory to create or reset an
+administrator, then run `uvicorn app.main:app --port 8000`. The API docs are at
+`http://localhost:8000/docs`. Startup upgrades existing SQLite assignment tables
+in place. Administrator credentials shipped in the demo database are disabled.
+Existing browser-only sprint drafts have no recorded owner and are excluded from
+shared boards. Re-create any needed drafts under the appropriate employee login.
+
+Run the admin and employee Next.js apps on separate ports. Both accept
+`NEXT_PUBLIC_API_BASE_URL` and default to the backend on port 8000.
+Use HTTPS for hosted portals and the API so notification sessions use WSS.

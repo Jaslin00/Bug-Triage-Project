@@ -14,12 +14,14 @@ class ExperienceLevel(str, Enum):
     SENIOR = "senior"
 
 class Employee(BaseModel):
+    active_tasks: int = 0
     id: str
     name: str
     experience_level: ExperienceLevel
     specializations: List[str]
 
 class Issue(BaseModel):
+    number: int
     id: int
     title: str
     body: Optional[str] = None

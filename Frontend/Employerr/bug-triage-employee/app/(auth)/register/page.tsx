@@ -15,7 +15,6 @@ export default function RegisterPage() {
         email: "",
         password: "",
         confirmPassword: "",
-        role: "employee" as "employee" | "admin",
     })
     const [isLoading, setIsLoading] = useState(false)
     const [error, setError] = useState<string | null>(null)
@@ -40,7 +39,7 @@ export default function RegisterPage() {
 
         setIsLoading(true)
         try {
-            await register(form.username, form.email, form.password, form.role)
+            await register(form.username, form.email, form.password)
             setSuccess(true)
             setTimeout(() => router.push("/login"), 2000)
         } catch (err) {
@@ -131,21 +130,6 @@ export default function RegisterPage() {
                             disabled={success}
                             className="bg-[#1f2937] border-gray-700 text-white placeholder-gray-500"
                         />
-                    </div>
-
-                    {/* Role */}
-                    <div>
-                        <label className="block text-sm font-medium text-white mb-2">Role</label>
-                        <select
-                            name="role"
-                            value={form.role}
-                            onChange={handleChange}
-                            disabled={success}
-                            className="w-full px-3 py-2 rounded-md bg-[#1f2937] border border-gray-700 text-white text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer"
-                        >
-                            <option value="employee">Employee</option>
-                            <option value="admin">Administrator (admin)</option>
-                        </select>
                     </div>
 
                     {/* Error */}

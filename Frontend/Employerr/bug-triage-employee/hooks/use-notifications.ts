@@ -3,8 +3,7 @@
 import { useState, useEffect, useCallback } from "react"
 import { getNotifications, markNotificationRead } from "@/lib/notifications"
 import { createNotificationsWS } from "@/lib/websocket"
-import { getUser } from "@/lib/auth"
-import type { Notification, WsEvent } from "@/lib/types"
+import type { Notification } from "@/lib/types"
 
 export function useNotifications() {
     const [notifications, setNotifications] = useState<Notification[]>([])
@@ -13,44 +12,23 @@ export function useNotifications() {
     // ── Initial fetch ──────────────────────────────────────────────────────────
     useEffect(() => {
         let cancelled = false
-
-        async function fetchNotifications() {
+        let request = 0
+        async function refresh() {
+            const current = ++request
             try {
-                const data = await getNotifications(20)
-                if (!cancelled) setNotifications(data)
-            } catch {
-                // silently fail — backend may not be running yet
+                const saved = await getNotifications()
+                if (!cancelled && current === request) setNotifications(saved)
             } finally {
                 if (!cancelled) setIsLoading(false)
             }
         }
-
-        fetchNotifications()
+        const reload = () => { void refresh().catch(() => {}) }
+        reload()
+        const { disconnect } = createNotificationsWS(reload)
         return () => {
             cancelled = true
+            disconnect()
         }
-    }, [])
-
-    // ── WebSocket real-time push ───────────────────────────────────────────────
-    useEffect(() => {
-        const user = getUser()
-        if (!user?.id) return // no numeric id stored yet — skip WS
-
-        const { disconnect } = createNotificationsWS(user.id, (event: WsEvent) => {
-            // Synthesise a fake Notification object from the WS event so it can
-            // appear in the same list without a separate state shape
-            const synthetic: Notification = {
-                id: Date.now(), // transient id — won't be markable via REST
-                sender_name: event.event === "new_assignment" ? "System" : "Admin",
-                subject: event.title,
-                content: event.message,
-                read: false,
-                created_at: new Date().toISOString(),
-            }
-            setNotifications((prev) => [synthetic, ...prev])
-        })
-
-        return disconnect
     }, [])
 
     // ── Mark as read ──────────────────────────────────────────────────────────

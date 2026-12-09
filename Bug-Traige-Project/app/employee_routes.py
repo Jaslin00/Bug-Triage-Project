@@ -3,7 +3,12 @@ from sqlalchemy.orm import Session
 from typing import List, Optional
 from datetime import datetime
 
-from app.database import get_db
+from app.database import get_db, SessionLocal
+from app.auth import get_current_user
+from app.services.workload import refresh_workload
+from jose import jwt
+import asyncio
+import time
 from app.auth import get_current_active_user
 from app.models_db import (
     UserDB, EmployeeDB, IssueAssignmentDB, ProjectDB, ActivityDB, MessageDB
@@ -24,22 +29,28 @@ def get_current_employee(current_user: UserDB = Depends(get_current_active_user)
 
 # ==================== WEBSOCKETS ====================
 
-@router.websocket("/ws/notifications/{employee_id}")
-async def websocket_endpoint(websocket: WebSocket, employee_id: int):
-    """
-    Real-time notification WebSocket.
-    Clients connect here with their employee_id.
-    """
-    await manager.connect(employee_id, websocket)
+@router.websocket("/ws/notifications")
+async def websocket_endpoint(websocket: WebSocket):
+    await websocket.accept()
     try:
-        while True:
-            # We just keep the connection alive. 
-            # If the client sends something, we can acknowledge or just log it.
-            data = await websocket.receive_text()
-            # For this app, we don't necessarily need the client to send messages here,
-            # this is primarily for pushing server-to-client notifications.
+        token = await asyncio.wait_for(websocket.receive_text(), timeout=10)
+        with SessionLocal() as db:
+            user = await get_current_user(token, db)
+            if user.disabled or user.role != "employee":
+                raise HTTPException(status_code=403)
+            employee_id = get_current_employee(user, db).id
+        expires = jwt.get_unverified_claims(token)["exp"]  # verified by get_current_user
+        manager.connect(employee_id, websocket)
+        try:
+            await websocket.send_json({"event": "connected"})
+            while True:
+                await asyncio.wait_for(websocket.receive_text(), timeout=max(0, expires - time.time()))
+        finally:
+            manager.disconnect(employee_id, websocket)
+    except (HTTPException, asyncio.TimeoutError, KeyError):
+        await websocket.close(code=1008)
     except WebSocketDisconnect:
-        manager.disconnect(employee_id, websocket)
+        pass
 
 
 # ==================== EMPLOYEE TASKS ====================
@@ -64,7 +75,7 @@ def get_my_tasks(
     
     # Sync with GitHub if it's an issue and not DONE
     for issue in issues:
-        if not issue.is_manual and issue.status != "DONE":
+        if not issue.is_manual and issue.status != "DONE" and issue.github_issue_number != issue.github_issue_id:
             project = db.query(ProjectDB).filter(ProjectDB.id == issue.project_id).first()
             if project:
                 try:
@@ -76,12 +87,7 @@ def get_my_tasks(
                     if gh_status == 'closed':
                         issue.status = "DONE"
                         
-                        # Update workload
-                        assigned_count = db.query(IssueAssignmentDB).filter(
-                            IssueAssignmentDB.employee_id == current_employee.id,
-                            IssueAssignmentDB.status != "DONE"
-                        ).count()
-                        current_employee.workload = max(0, min(100, (assigned_count) * 25))
+                        refresh_workload(db, current_employee.id)
                         db.commit()
                 except:
                     continue # Skip if sync fails
@@ -165,13 +171,7 @@ async def create_employee_task(
     
     db.add(new_task)
     
-    # Update workload
-    assigned_count = db.query(IssueAssignmentDB).filter(
-        IssueAssignmentDB.employee_id == current_employee.id,
-        IssueAssignmentDB.status != "DONE"
-    ).count()
-    current_employee.workload = min(100, (assigned_count + 1) * 25)
-    
+    refresh_workload(db, current_employee.id)
     db.commit()
     db.refresh(new_task)
 
@@ -210,17 +210,7 @@ async def update_task_status(
 
     issue.status = status_update.status
     
-    # Recalculate workload if task is marked DONE
-    if status_update.status == "DONE":
-        assigned_count = db.query(IssueAssignmentDB).filter(
-            IssueAssignmentDB.employee_id == current_employee.id,
-            IssueAssignmentDB.status != "DONE"
-        ).count()
-        # the count includes the current issue still since we haven't committed
-        # wait, we just set issue.status to DONE above. The query sees uncommitted state only if flush happens.
-        # Let's just calculate manually:
-        current_employee.workload = max(0, min(100, (assigned_count - 1 if assigned_count > 0 else 0) * 25))
-
+    refresh_workload(db, current_employee.id)
     db.commit()
 
     # Log activity for admin dashboard

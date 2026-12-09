@@ -33,11 +33,10 @@ export async function register(
     username: string,
     email: string,
     password: string,
-    role: "employee" | "admin" = "employee"
 ): Promise<{ username: string; role: string }> {
     const res = await apiFetch<ApiResponse<{ username: string; role: string }>>("/register", {
         method: "POST",
-        body: JSON.stringify({ username, email, password, role }),
+        body: JSON.stringify({ username, email, password }),
         skipAuth: true,
     })
     return res.data
