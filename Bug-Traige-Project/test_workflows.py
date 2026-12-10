@@ -45,6 +45,9 @@ class WorkflowTest(unittest.TestCase):
             self.assertEqual(client.post("/register", json=signup).status_code, 200)
             token = client.post("/login", data=signup).json()["access_token"]
             employee = {"Authorization": "Bearer " + token}
+            self.assertEqual(client.get("/admin/session").status_code, 401)
+            self.assertEqual(client.get("/admin/session", headers=employee).status_code, 403)
+            self.assertEqual(client.get("/admin/session", headers=headers).json()["data"]["role"], "admin")
             with SessionLocal() as db:
                 self.assertTrue(all(user.disabled for user in db.query(UserDB).filter(
                     UserDB.role == "admin", UserDB.username != "review-admin")))

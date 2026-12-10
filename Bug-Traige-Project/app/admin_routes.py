@@ -23,6 +23,11 @@ from pydantic import BaseModel
 
 router = APIRouter(prefix="/admin", tags=["Admin Portal"])
 
+@router.get("/session", response_model=APIResponse)
+def get_admin_session(current_user: UserDB = Depends(get_current_admin_user)):
+    return APIResponse(message="Administrator session verified.", data={"role": current_user.role})
+
+
 # ==================== SETTINGS ====================
 
 @router.get("/settings", response_model=APIResponse)

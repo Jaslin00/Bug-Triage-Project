@@ -18,6 +18,7 @@ export interface LoginRequest {
 }
 
 export interface LoginResponse {
+    role: string
     access_token: string
     token_type: string
 }
