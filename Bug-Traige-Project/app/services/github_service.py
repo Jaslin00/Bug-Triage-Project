@@ -14,7 +14,7 @@ def fetch_issues(owner: str, repo: str, token: Optional[str] = None, limit: int 
     # Add per_page to GitHub API request to fetch more if needed, but we will slice the result
     params = {"per_page": 100, "state": "open"}
     
-    response = requests.get(url, headers=headers, params=params)
+    response = requests.get(url, headers=headers, params=params, timeout=10)
     
     if response.status_code != 200:
         detail = f"GitHub API error: {response.status_code}"
@@ -35,6 +35,7 @@ def fetch_issues(owner: str, repo: str, token: Optional[str] = None, limit: int 
             
         issues.append(Issue(
             id=item["id"],
+            number=item["number"],
             title=item["title"],
             body=item.get("body", ""),
             url=item["html_url"],
@@ -55,7 +56,7 @@ def fetch_pull_requests(owner: str, repo: str, token: Optional[str] = None, limi
         headers["Authorization"] = f"token {token}"
     
     params = {"state": "open", "per_page": limit}
-    response = requests.get(url, headers=headers, params=params)
+    response = requests.get(url, headers=headers, params=params, timeout=10)
     
     if response.status_code != 200:
         raise HTTPException(status_code=response.status_code if response.status_code in [401, 403, 404] else 502, detail=f"GitHub PR fetch error: {response.status_code}")
@@ -68,7 +69,7 @@ def fetch_repo_details(owner: str, repo: str, token: Optional[str] = None):
     if token:
         headers["Authorization"] = f"token {token}"
     
-    response = requests.get(url, headers=headers)
+    response = requests.get(url, headers=headers, timeout=10)
     
     if response.status_code != 200:
         raise HTTPException(status_code=response.status_code if response.status_code in [401, 403, 404] else 502, detail=f"GitHub Repo details fetch error: {response.status_code}")
@@ -82,9 +83,9 @@ def get_github_issue_status(owner: str, repo: str, issue_number: int, token: Opt
     if token:
         headers["Authorization"] = f"token {token}"
     
-    response = requests.get(url, headers=headers)
+    response = requests.get(url, headers=headers, timeout=10)
     if response.status_code != 200:
-        return "open" # Default to open if we can't check
+        return "unknown"
     
     data = response.json()
-    return data.get("state", "open") # Returns 'open' or 'closed'
+    return data.get("state", "unknown") # Returns 'open' or 'closed'

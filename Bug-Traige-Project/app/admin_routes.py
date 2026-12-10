@@ -18,9 +18,15 @@ from app.models import (
     IssueAssignmentCreate, IssueAssignmentResponse
 )
 from app.services.notification_service import manager
+from app.services.workload import refresh_workload
 from pydantic import BaseModel
 
 router = APIRouter(prefix="/admin", tags=["Admin Portal"])
+
+@router.get("/session", response_model=APIResponse)
+def get_admin_session(current_user: UserDB = Depends(get_current_admin_user)):
+    return APIResponse(message="Administrator session verified.", data={"role": current_user.role})
+
 
 # ==================== SETTINGS ====================
 
@@ -289,7 +295,7 @@ def list_messages(
     return APIResponse(message="Messages retrieved.", data=messages)
 
 @router.post("/messages", response_model=APIResponse)
-def send_message(
+async def send_message(
     message: MessageCreate,
     current_user: UserDB = Depends(get_current_active_user),
     db: Session = Depends(get_db)
@@ -306,13 +312,12 @@ def send_message(
     db.refresh(new_msg)
     
     # Send WebSocket
-    import asyncio
-    asyncio.create_task(manager.send_personal_message(message.recipient_id, {
+    await manager.send_personal_message(message.recipient_id, {
         "event": "new_message",
         "title": message.subject,
         "message": message.content,
         "message_id": new_msg.id
-    }))
+    })
     
     # Log activity
     activity = ActivityDB(
@@ -385,7 +390,7 @@ def get_unassigned_issues(
 ):
     """Get all unassigned issues"""
     issues = db.query(IssueAssignmentDB).filter(
-        IssueAssignmentDB.status == "UNASSIGNED"
+        IssueAssignmentDB.employee_id.is_(None)
     ).all()
     
     result = []
@@ -407,7 +412,6 @@ def get_assigned_issues(
 ):
     """Get all assigned issues grouped by employee"""
     issues = db.query(IssueAssignmentDB).filter(
-        IssueAssignmentDB.status != "UNASSIGNED",
         IssueAssignmentDB.employee_id.isnot(None)
     ).all()
     
@@ -451,19 +455,15 @@ async def assign_issue(
     if not employee:
         raise HTTPException(status_code=404, detail="Employee not found")
     
+    if issue.employee_id == employee_id:
+        return APIResponse(message="Already assigned.", data={"issue_id": issue_id, "employee_id": employee_id})
+    previous_owner = issue.employee_id
     issue.employee_id = employee_id
     issue.status = "UNASSIGNED"
     issue.assigned_at = datetime.utcnow()
-    
-    # Update employee workload
-    assigned_count = db.query(IssueAssignmentDB).filter(
-        IssueAssignmentDB.employee_id == employee_id,
-        IssueAssignmentDB.status != "DONE"
-    ).count()
-    employee.workload = min(100, assigned_count * 25)  # Simple calculation
-    
-    db.commit()
-    
+    refresh_workload(db, employee_id)
+    refresh_workload(db, previous_owner)
+
     # Log activity
     activity = ActivityDB(
         actor_name=current_user.username,
@@ -472,7 +472,7 @@ async def assign_issue(
         target_type="assignment"
     )
     db.add(activity)
-    db.commit()
+
     
     # Create message persistence
     new_msg = MessageDB(
@@ -485,14 +485,13 @@ async def assign_issue(
     db.commit()
 
     # Send real-time notification
-    import asyncio
-    asyncio.create_task(manager.send_personal_message(employee_id, {
+    await manager.send_personal_message(employee_id, {
         "event": "new_assignment",
         "title": "New Issue Assigned",
         "message": f"You have been assigned issue #{issue.github_issue_number}: {issue.title}",
         "issue_id": issue.id,
         "message_id": new_msg.id
-    }))
+    })
     
     return APIResponse(message="Issue assigned successfully.", data={"issue_id": issue_id, "employee_id": employee_id})
 
@@ -502,7 +501,7 @@ class AdminNotification(BaseModel):
     message: str
 
 @router.post("/notifications/send", response_model=APIResponse)
-def send_custom_notification(
+async def send_custom_notification(
     notification: AdminNotification,
     current_user: UserDB = Depends(get_current_admin_user),
     db: Session = Depends(get_db)
@@ -515,29 +514,21 @@ def send_custom_notification(
         all_emps = db.query(EmployeeDB).all()
         target_employees = [e.id for e in all_emps]
         
-    for emp_id in target_employees:
-        new_msg = MessageDB(
-            sender_id=current_user.id,
-            recipient_id=emp_id,
-            subject=notification.title,
-            content=notification.message
-        )
-        db.add(new_msg)
-        
+    messages = []
+    for emp_id in set(target_employees):
+        message = MessageDB(sender_id=current_user.id, recipient_id=emp_id,
+                            subject=notification.title, content=notification.message)
+        db.add(message)
+        messages.append(message)
+    db.flush()
+    deliveries = [(msg.recipient_id, msg.id) for msg in messages]
     db.commit()
+    for recipient, message_id in deliveries:
+        await manager.send_personal_message(recipient, {
+            "event": "admin_notification", "title": notification.title,
+            "message": notification.message, "message_id": message_id,
+        })
 
-    payload = {
-        "event": "admin_notification",
-        "title": notification.title,
-        "message": notification.message
-    }
-    
-    import asyncio
-    if not notification.employee_ids:
-        asyncio.create_task(manager.broadcast(payload))
-    else:
-        asyncio.create_task(manager.send_multiple_messages(notification.employee_ids, payload))
-        
     return APIResponse(message="Notification sent successfully.", data=None)
 
 
@@ -561,10 +552,12 @@ def sync_github_issues(
     for issue in issues:
         # Check if already exists
         existing = db.query(IssueAssignmentDB).filter(
-            IssueAssignmentDB.github_issue_id == issue.id
+            IssueAssignmentDB.github_issue_id == issue.id, IssueAssignmentDB.is_manual == False
         ).first()
         
-        if not existing:
+        if existing:
+            existing.github_issue_number = issue.number
+        else:
             # Determine priority from labels
             priority = "MED"
             labels_lower = [l.lower() for l in issue.labels]
@@ -577,7 +570,7 @@ def sync_github_issues(
             
             new_issue = IssueAssignmentDB(
                 github_issue_id=issue.id,
-                github_issue_number=issue.id,  # GitHub uses same for API
+                github_issue_number=issue.number,
                 title=issue.title,
                 labels=",".join(issue.labels),
                 priority=priority,

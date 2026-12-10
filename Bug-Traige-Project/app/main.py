@@ -1,3 +1,4 @@
+import hashlib
 from fastapi import FastAPI, HTTPException, Request, Depends, status
 from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
@@ -7,11 +8,12 @@ from typing import List, Optional
 from datetime import timedelta, datetime
 from sqlalchemy.orm import Session
 
+from app.services.workload import refresh_workload
 from app.services.github_service import fetch_issues
 from app.services.triage_service import triage_issues
 from app.models import Assignment, Employee, APIResponse, ErrorDetail, Token, User, Project, ExperienceLevel
 from app.auth import create_access_token, get_current_active_user, get_current_admin_user, ACCESS_TOKEN_EXPIRE_MINUTES, get_user, verify_password, get_password_hash
-from app.database import engine, get_db, Base, SessionLocal
+from app.database import migrate_sqlite, get_db, Base, SessionLocal
 from app.models_db import UserDB, ProjectDB, UserRole, EmployeeDB, MessageDB, ActivityDB, IssueAssignmentDB
 from app.services.dashboard_service import get_dashboard_stats, get_sprint_board
 from app.services.github_service import fetch_pull_requests
@@ -20,7 +22,7 @@ from app.admin_routes import router as admin_router
 from app.employee_routes import router as employee_router
 
 # Ensure tables exist
-Base.metadata.create_all(bind=engine)
+migrate_sqlite()
 
 # API Tags for Swagger Documentation
 tags_metadata = [
@@ -54,21 +56,19 @@ app.add_middleware(
 def startup_db_client():
     db = SessionLocal()
     try:
-        # Create default admin if not exists
-        admin = db.query(UserDB).filter(UserDB.username == "admin").first()
-        if not admin:
-            print("Creating default admin user...")
-            hashed_password = get_password_hash("admin123")
-            new_admin = UserDB(
-                username="admin",
-                email="admin@example.com",
-                hashed_password=hashed_password,
-                role=UserRole.ADMIN
-            )
-            db.add(new_admin)
-            db.commit()
-            print("Default admin created: admin / admin123")
-            
+        # Retire credentials distributed in the demo database, including on upgrade.
+        demo_fingerprints = {
+            "645b0c10fd00c74faa861890db07bc54f325ff8b7de62c299f258daf73e3f140",
+            "9007719e3a46889bd01802c4a9b4e59b477da5672481ac34c1a1aa26cfb061f7",
+            "1097e6ee51d80507242c7503fed3546b47ba05be397325459eb72326645f6c30",
+        }
+        for admin in db.query(UserDB).filter_by(role="admin", disabled=False):
+            fingerprint = hashlib.sha256(admin.hashed_password.encode()).hexdigest()
+            if fingerprint in demo_fingerprints or (
+                admin.username == "admin" and verify_password("admin123", admin.hashed_password)
+            ):
+                admin.disabled = True
+
         # Ensure all registered employees have an EmployeeDB record
         registered_employees = db.query(UserDB).filter(UserDB.role == "employee").all()
         for user in registered_employees:
@@ -149,8 +149,8 @@ def register_user(user: UserCreate, db: Session = Depends(get_db)):
         raise HTTPException(status_code=400, detail="Email already registered")
     
     # Validate role
-    if user.role not in ["employee", "admin"]:
-         raise HTTPException(status_code=400, detail="Invalid role. Must be 'employee' or 'admin'")
+    if user.role != "employee":
+         raise HTTPException(status_code=400, detail="Public registration is for employees only")
 
     hashed_password = get_password_hash(user.password)
     new_user = UserDB(
@@ -180,7 +180,7 @@ def register_user(user: UserCreate, db: Session = Depends(get_db)):
 @app.post("/login", response_model=Token, tags=["Authentication"])
 async def login_for_access_token(form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(get_db)):
     user = get_user(db, form_data.username)
-    if not user or not verify_password(form_data.password, user.hashed_password):
+    if not user or user.disabled or not verify_password(form_data.password, user.hashed_password):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Incorrect username or password",
@@ -282,24 +282,8 @@ def get_employees(current_user: User = Depends(get_current_active_user), db: Ses
     return APIResponse(message="Employees retrieved successfully.", data=result)
 
 @app.post("/triage", response_model=APIResponse, tags=["Bug Triage"])
-async def triage_repo_issues(request: TriageRequest, current_user: User = Depends(get_current_active_user), db: Session = Depends(get_db)):
+async def triage_repo_issues(request: TriageRequest, current_user: User = Depends(get_current_admin_user), db: Session = Depends(get_db)):
     """Triage issues using registered employees from database and save assignments"""
-    
-    # First, check if project exists - if not, create it
-    project = db.query(ProjectDB).filter(
-        ProjectDB.github_owner == request.owner,
-        ProjectDB.github_repo == request.repo
-    ).first()
-    
-    if not project:
-        project = ProjectDB(
-            name=f"{request.repo}",
-            github_owner=request.owner,
-            github_repo=request.repo
-        )
-        db.add(project)
-        db.commit()
-        db.refresh(project)
     
     issues = fetch_issues(request.owner, request.repo, request.token, request.limit)
     
@@ -324,6 +308,7 @@ async def triage_repo_issues(request: TriageRequest, current_user: User = Depend
             
         exp_level = ExperienceLevel.SENIOR if emp.efficiency_score > 80 else ExperienceLevel.JUNIOR if emp.efficiency_score > 50 else ExperienceLevel.TRAINEE
         employees.append(Employee(
+            active_tasks=db.query(IssueAssignmentDB).filter(IssueAssignmentDB.employee_id == emp.id, IssueAssignmentDB.status != "DONE").count(),
             id=str(emp.id),
             name=user.username,
             experience_level=exp_level,
@@ -333,77 +318,59 @@ async def triage_repo_issues(request: TriageRequest, current_user: User = Depend
     from app.services.triage_service import triage_issues_with_employees
     assignments = triage_issues_with_employees(issues, employees)
     
-    # Save assignments to database
+    # Re-read owners under a write lock so parallel or repeated runs notify once.
+    from sqlalchemy import text
+    db.commit()
+    db.execute(text("BEGIN IMMEDIATE"))
+    # First, check if project exists - if not, create it
+    project = db.query(ProjectDB).filter(
+        ProjectDB.github_owner == request.owner,
+        ProjectDB.github_repo == request.repo
+    ).first()
+
+    if not project:
+        project = ProjectDB(
+            name=f"{request.repo}",
+            github_owner=request.owner,
+            github_repo=request.repo
+        )
+        db.add(project)
+        db.flush()
+        db.refresh(project)
+
     saved_count = 0
+    deliveries = []
+    priority_map = {"critical": "CRITICAL", "major": "HIGH", "minor": "MED", "trivial": "LOW"}
     for assignment in assignments:
         issue = assignment.issue
-        assigned_emp = assignment.assigned_to
-        
-        # Check if issue already exists in DB
-        existing = db.query(IssueAssignmentDB).filter(
-            IssueAssignmentDB.github_issue_id == issue.id
-        ).first()
-        
-        if not existing:
-            # Determine priority from severity
-            priority_map = {"critical": "CRITICAL", "major": "HIGH", "minor": "MED", "trivial": "LOW"}
-            priority = priority_map.get(str(issue.severity).lower() if issue.severity else "minor", "MED")
-            
-            new_assignment = IssueAssignmentDB(
-                github_issue_id=issue.id,
-                github_issue_number=issue.id,
-                title=issue.title,
-                labels=",".join(issue.labels) if issue.labels else "",
-                priority=priority,
-                project_id=project.id,
-                employee_id=int(assigned_emp.id) if assigned_emp else None,
-                status="UNASSIGNED",
-                assigned_at=datetime.utcnow() if assigned_emp else None
-            )
-            db.add(new_assignment)
-            saved_count += 1
-        else:
-            # If issue exists but is unassigned, assign it now
-            if existing.employee_id is None and assigned_emp:
-                existing.employee_id = int(assigned_emp.id)
-                existing.status = "UNASSIGNED"
-                existing.assigned_at = datetime.utcnow()
-                saved_count += 1
-                
-        # Update employee workload and send notification
-        if assigned_emp:
-            emp_id = int(assigned_emp.id)
-            emp_db = db.query(EmployeeDB).filter(EmployeeDB.id == emp_id).first()
-            if emp_db:
-                assigned_count = db.query(IssueAssignmentDB).filter(
-                    IssueAssignmentDB.employee_id == emp_db.id,
-                    IssueAssignmentDB.status != "DONE"
-                ).count()
-                # If it's a new assignment or updated assignment, workload increases
-                emp_db.workload = min(100, (assigned_count) * 25)
-            
-            # Create message persistence
-            new_msg = MessageDB(
-                sender_id=current_user.id,
-                recipient_id=emp_id,
-                subject="AI Triage: New Issue Assigned",
-                content=f"You have been assigned issue #{issue.id}: {issue.title}"
-            )
-            db.add(new_msg)
-            db.commit() # Need to commit to get the ID
-            
-            # Send real-time notification
-            import asyncio
-            asyncio.create_task(manager.send_personal_message(emp_id, {
-                "event": "new_assignment",
-                "title": "AI Triage: New Issue Assigned",
-                "message": f"You have been assigned issue #{issue.id}: {issue.title}",
-                "issue_id": issue.id,
-                "message_id": new_msg.id
-            }))
-    
+        row = db.query(IssueAssignmentDB).filter_by(github_issue_id=issue.id, is_manual=False).first()
+        if row is None:
+            row = IssueAssignmentDB(github_issue_id=issue.id, project_id=project.id,
+                                    title=issue.title, labels=",".join(issue.labels))
+            db.add(row)
+        row.github_issue_number = issue.number
+        row.priority = priority_map[issue.severity.value]
+        if row.employee_id is not None:
+            assignment.assigned_to = next((emp for emp in employees if emp.id == str(row.employee_id)), None)
+            assignment.reason = "Existing assignment retained"
+            continue
+        if not assignment.assigned_to:
+            continue
+        row.employee_id = int(assignment.assigned_to.id)
+        row.assigned_at = datetime.utcnow()
+        refresh_workload(db, row.employee_id)
+        message = MessageDB(sender_id=current_user.id, recipient_id=row.employee_id,
+                            subject="AI Triage: New Issue Assigned",
+                            content=f"You have been assigned issue #{issue.number}: {issue.title}")
+        db.add(message)
+        db.flush()
+        deliveries.append((row.employee_id, {"event": "new_assignment", "title": message.subject,
+                           "message": message.content, "issue_id": issue.id, "message_id": message.id}))
+        saved_count += 1
     db.commit()
-    
+    for recipient, payload in deliveries:
+        await manager.send_personal_message(recipient, payload)
+
     return APIResponse(
         message=f"Issues triaged successfully. {saved_count} new assignments saved to database.",
         data=assignments

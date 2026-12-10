@@ -3,7 +3,7 @@
 import { useState, useRef, useEffect, useCallback } from "react"
 import { Card } from "@/components/ui/card"
 import { TrendingUp, AlertCircle, Loader2 } from "lucide-react"
-import { getMyTasks, updateTaskStatus } from "@/lib/tasks"
+import { createTask, getMyTasks, updateTaskStatus } from "@/lib/tasks"
 import { useNotifications } from "@/hooks/use-notifications"
 import type { ProjectWithTasks, TaskStatus } from "@/lib/types"
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog"
@@ -71,24 +71,6 @@ const columnDotColour: Record<SprintStatus, string> = {
   Review: "bg-purple-500",
 }
 
-// ─── Local cache helpers ───────────────────────────────────────────────────────
-const LOCAL_TASKS_KEY = "local_sprint_tasks"
-
-function getLocalTasks(): SprintItem[] {
-  if (typeof window === "undefined") return []
-  try {
-    const raw = localStorage.getItem(LOCAL_TASKS_KEY)
-    return raw ? (JSON.parse(raw) as SprintItem[]) : []
-  } catch {
-    return []
-  }
-}
-
-function saveLocalTasks(tasks: SprintItem[]): void {
-  if (typeof window === "undefined") return
-  localStorage.setItem(LOCAL_TASKS_KEY, JSON.stringify(tasks))
-}
-
 // ─── Confirmation Dialog ───────────────────────────────────────────────────────
 interface ConfirmDialogProps {
   cardTitle: string
@@ -154,8 +136,8 @@ export default function DashboardPage() {
   const { notifications, markRead } = useNotifications()
 
   // ── Fetch tasks on mount ─────────────────────────────────────────────────────
-  useEffect(() => {
-    async function fetchTasks() {
+  const fetchTasks = useCallback(async () => {
+      setTasksError(null)
       try {
         const data = await getMyTasks()
         setProjects(data)
@@ -170,20 +152,15 @@ export default function DashboardPage() {
             projectName: proj.project_name,
           }))
         )
-        // Merge locally-cached tasks
-        const localItems = getLocalTasks()
-        setSprintData([...localItems, ...apiItems])
+        setSprintData(apiItems)
       } catch (err) {
         setTasksError(err instanceof Error ? err.message : "Failed to load tasks")
-        // Even on API error, still show locally-cached tasks
-        const localItems = getLocalTasks()
-        if (localItems.length > 0) setSprintData(localItems)
       } finally {
         setIsTasksLoading(false)
       }
-    }
-    fetchTasks()
   }, [])
+
+  useEffect(() => { void fetchTasks() }, [fetchTasks])
 
   // ── Derived stats ─────────────────────────────────────────────────────────────
   const openCount = sprintData.filter((t) => t.status === "To Do").length
@@ -237,20 +214,11 @@ export default function DashboardPage() {
 
     const card = prevData.find((c) => c.id === pending.id)
     if (card) {
-      // Local tasks have large Date.now() IDs — persist to cache, not API
-      const isLocalTask = card.issueId > 1_000_000_000_000
-      if (isLocalTask) {
-        const localTasks = getLocalTasks().map((t) =>
-          t.id === card.id ? { ...t, status: pending.to } : t
-        )
-        saveLocalTasks(localTasks)
-      } else {
-        try {
-          await updateTaskStatus(card.issueId, sprintStatusToApi(pending.to))
-        } catch {
-          // Revert on failure
-          setSprintData(prevData)
-        }
+      try {
+        await updateTaskStatus(card.issueId, sprintStatusToApi(pending.to))
+      } catch {
+        setSprintData(prevData)
+        setTasksError("Could not save the new task status.")
       }
     }
   }, [pending, sprintData])
@@ -302,15 +270,7 @@ export default function DashboardPage() {
               <span className="text-2xl">📋</span>
               Sprint Board
               <span className="ml-2 text-xs text-gray-500 font-normal italic mr-auto">drag cards between columns</span>
-              <CreateTaskDialog projects={projects} onTaskCreated={(newItem: SprintItem) => {
-                setSprintData(prev => {
-                  const updated = [newItem, ...prev]
-                  // Keep local cache in sync
-                  const localTasks = getLocalTasks()
-                  saveLocalTasks([newItem, ...localTasks])
-                  return updated
-                })
-              }} />
+              <CreateTaskDialog projects={projects} onTaskCreated={fetchTasks} />
             </h2>
 
             {/* Loading / Error states */}
@@ -476,7 +436,7 @@ export default function DashboardPage() {
     </>
   )
 }
-function CreateTaskDialog({ projects, onTaskCreated }: { projects: ProjectWithTasks[], onTaskCreated: (task: any) => void }) {
+function CreateTaskDialog({ projects, onTaskCreated }: { projects: ProjectWithTasks[], onTaskCreated: () => Promise<void> }) {
   const [open, setOpen] = useState(false)
   const [title, setTitle] = useState("")
   const [priority, setPriority] = useState("MEDIUM")
@@ -488,23 +448,23 @@ function CreateTaskDialog({ projects, onTaskCreated }: { projects: ProjectWithTa
     }
   }, [projects, projectId])
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState("")
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!title.trim()) return
-
-    const localId = Date.now()
-    const newItem: SprintItem = {
-      id: `#${localId}`,
-      issueId: localId,
-      title: title.trim(),
-      status: "To Do",
-      priority,
-      projectName: projects.find(p => String(p.project_id) === projectId)?.project_name || "Local Task",
+    if (saving || !title.trim()) return
+    setSaving(true)
+    setError("")
+    try {
+      await createTask({ title: title.trim(), priority, project_id: projectId ? Number(projectId) : undefined })
+      await onTaskCreated()
+      setOpen(false)
+      setTitle("")
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not create task.")
+    } finally {
+      setSaving(false)
     }
-
-    onTaskCreated(newItem)
-    setOpen(false)
-    setTitle("")
   }
 
   return (
@@ -562,6 +522,7 @@ function CreateTaskDialog({ projects, onTaskCreated }: { projects: ProjectWithTa
               </Select>
             </div>
           </div>
+          {error && <p role="alert">{error}</p>}
           <div className="pt-4 flex justify-end gap-3">
             <Button
               type="button"
@@ -573,7 +534,7 @@ function CreateTaskDialog({ projects, onTaskCreated }: { projects: ProjectWithTa
             </Button>
             <Button
               type="submit"
-              disabled={!title.trim()}
+              disabled={saving || !title.trim()}
               className="bg-blue-600 hover:bg-blue-700 text-white min-w-[100px]"
             >
               Create Task

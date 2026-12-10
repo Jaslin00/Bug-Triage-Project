@@ -4,6 +4,7 @@ import type { LoginRequest, LoginResponse, RegisterRequest, RegisterResponse, Ap
 
 class AuthService {
     async login(username: string, password: string): Promise<ApiResponse<LoginResponse>> {
+        this.logout()
         const response = await apiClient.post<LoginResponse>(
             ENDPOINTS.LOGIN,
             { username, password },
@@ -11,10 +12,18 @@ class AuthService {
         )
 
         if (response.data && response.data.access_token) {
+            if (response.data.role !== 'admin') {
+                const message = 'Administrator access required. Sign in through the employee portal.'
+                return { message, data: null, error: { code: 403, type: 'ROLE_REQUIRED', description: message } }
+            }
             this.setToken(response.data.access_token)
         }
 
         return response
+    }
+
+    verifySession() {
+        return apiClient.get<{ role: string }>(ENDPOINTS.ADMIN_SESSION)
     }
 
     async register(data: RegisterRequest): Promise<ApiResponse<RegisterResponse>> {

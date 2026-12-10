@@ -1,3 +1,4 @@
+import os
 from datetime import datetime, timedelta
 from typing import Optional
 from fastapi import Depends, HTTPException, status
@@ -11,7 +12,9 @@ from app.database import get_db
 from app.models_db import UserDB
 
 # Configuration
-SECRET_KEY = "your-secret-key-keep-it-secret" # In production, use env var
+SECRET_KEY = os.environ["JWT_SECRET_KEY"]
+if len(SECRET_KEY) < 32:
+    raise RuntimeError("JWT_SECRET_KEY must contain at least 32 characters")
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = 30
 

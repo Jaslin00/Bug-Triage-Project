@@ -6,6 +6,7 @@ export const API_CONFIG = {
 export const ENDPOINTS = {
     // Authentication
     LOGIN: '/login',
+    ADMIN_SESSION: '/admin/session',
     REGISTER: '/register',
 
     // Dashboard

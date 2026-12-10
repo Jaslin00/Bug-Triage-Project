@@ -1,6 +1,7 @@
 from typing import List, Dict, Any
 from sqlalchemy.orm import Session
-from app.models_db import ProjectDB
+from sqlalchemy import func
+from app.models_db import ProjectDB, IssueAssignmentDB, EmployeeDB
 from app.services.github_service import fetch_issues, fetch_pull_requests
 
 def get_dashboard_stats(db: Session, token: str = None) -> Dict[str, Any]:
@@ -24,40 +25,24 @@ def get_dashboard_stats(db: Session, token: str = None) -> Dict[str, Any]:
     return {
         "open_issues": total_issues,
         "pull_requests": total_prs,
-        "code_review": 3, # Mock
-        "efficiency": "94%" # Mock
+        "code_review": db.query(IssueAssignmentDB).filter_by(status="REVIEW").count(),
+        "efficiency": f"{db.query(func.avg(EmployeeDB.efficiency_score)).scalar() or 0:.0f}%",
     }
 
 def get_sprint_board(db: Session, project_id: int = None, token: str = None) -> Dict[str, List[Any]]:
-    if project_id:
-        projects = db.query(ProjectDB).filter(ProjectDB.id == project_id).all()
-    else:
-        projects = db.query(ProjectDB).all()
-        
-    sprint_board = {
-        "todo": [],
-        "doing": [],
-        "done": []
-    }
-    
-    for project in projects:
-        try:
-            issues = fetch_issues(project.github_owner, project.github_repo, token, limit=50)
-            for issue in issues:
-                # Enhanced mapping logic
-                labels = [l.lower() for l in issue.labels]
-                
-                # 1. Done
-                if "done" in labels or "closed" in labels: 
-                    sprint_board["done"].append(issue)
-                # 2. Doing (only explicit 'doing' / 'in progress' label — assignee alone is NOT enough)
-                elif "doing" in labels or "in progress" in labels:
-                    sprint_board["doing"].append(issue)
-                # 3. ToDo (Rest)
-                else:
-                    sprint_board["todo"].append(issue)
-                    
-        except Exception:
-            continue
-            
-    return sprint_board
+    query = db.query(IssueAssignmentDB, ProjectDB).join(ProjectDB, ProjectDB.id == IssueAssignmentDB.project_id)
+    if project_id is not None:
+        query = query.filter(ProjectDB.id == project_id)
+    board = {"todo": [], "doing": [], "review": [], "done": []}
+    columns = {"IN_PROGRESS": "doing", "REVIEW": "review", "DONE": "done"}
+    for issue, project in query.order_by(IssueAssignmentDB.id):
+        url = None
+        if not issue.is_manual and issue.github_issue_number != issue.github_issue_id:
+            url = f"https://github.com/{project.github_owner}/{project.github_repo}/issues/{issue.github_issue_number}"
+        board[columns.get(issue.status, "todo")].append({
+            "id": issue.github_issue_id, "github_issue_number": issue.github_issue_number,
+            "title": issue.title, "labels": issue.labels.split(",") if issue.labels else [],
+            "priority": issue.priority, "status": issue.status, "url": url,
+            "assignee": issue.employee_id, "created_at": issue.created_at,
+        })
+    return board

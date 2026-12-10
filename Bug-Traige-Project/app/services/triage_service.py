@@ -9,7 +9,7 @@ os.environ["TF_ENABLE_ONEDNN_OPTS"] = "0"
 from typing import List, Optional
 from app.models import Issue, Employee, Assignment, Severity, ExperienceLevel
 from app.data import EMPLOYEES
-from transformers import pipeline
+from functools import lru_cache
 
 # Setup logging
 logger = logging.getLogger("uvicorn")
@@ -19,26 +19,22 @@ logger = logging.getLogger("uvicorn")
 model_name = "typeform/distilbert-base-uncased-mnli"
 cache_dir = os.path.join(os.getcwd(), "ml_models")
 
-logger.info(f"Loading ML Model '{model_name}'...")
+logger.info(f"Configured ML model: {model_name}")
 logger.info(f"Model will be saved/loaded from: {cache_dir}")
 
-try:
-    classifier = pipeline(
-        "zero-shot-classification", 
-        model=model_name, 
-        model_kwargs={"cache_dir": cache_dir} # This saves the model locally
-    )
-    logger.info("ML Model Loaded Successfully.")
-except Exception as e:
-    logger.error(f"Failed to load ML model: {e}")
-    raise e
+@lru_cache(maxsize=1)
+def get_classifier():
+    from transformers import pipeline
+    return pipeline("zero-shot-classification", model=model_name,
+                    model_kwargs={"cache_dir": cache_dir})
+
 
 def classify_severity(issue: Issue) -> Severity:
     text = f"{issue.title} {issue.body or ''}"
     candidate_labels = ["critical", "major", "minor", "trivial"]
     
     # The model predicts which label best fits the text
-    result = classifier(text, candidate_labels)
+    result = get_classifier()(text, candidate_labels)
     top_label = result['labels'][0]
     
     return Severity(top_label)
@@ -76,10 +72,10 @@ def assign_issue(issue: Issue) -> Assignment:
     
     if not candidate_labels:
          # Fallback if no specs found
-        return Assignment(issue=issue, assigned_to=candidates[0], reason="No specializations found, random assignment")
+        return Assignment(issue=issue, assigned_to=candidates[0], reason="No specialization available; selected first eligible employee")
 
     # Run classification
-    result = classifier(text, candidate_labels)
+    result = get_classifier()(text, candidate_labels)
     best_spec = result['labels'][0]
     confidence = result['scores'][0]
     
@@ -116,9 +112,8 @@ def assign_issue_with_employees(issue: Issue, employees: List[Employee]) -> Assi
     elif issue.severity == Severity.TRIVIAL:
         required_levels = [ExperienceLevel.TRAINEE]
     
-    candidates = [e for e in employees if e.experience_level in required_levels]
-    if not candidates:
-        candidates = employees
+    candidates = [e for e in employees if e.experience_level in required_levels] or list(employees)
+    candidates.sort(key=lambda employee: (employee.active_tasks, employee.id))
 
     # 2. Use ML to find the best specialization match
     text = f"{issue.title} {issue.body or ''}"
@@ -132,10 +127,10 @@ def assign_issue_with_employees(issue: Issue, employees: List[Employee]) -> Assi
     
     if not candidate_labels:
         # Fallback if no specs found
-        return Assignment(issue=issue, assigned_to=candidates[0] if candidates else None, reason="No specializations found, random assignment")
+        return Assignment(issue=issue, assigned_to=candidates[0] if candidates else None, reason="No specialization available; selected first eligible employee")
 
     # Run classification
-    result = classifier(text, candidate_labels)
+    result = get_classifier()(text, candidate_labels)
     best_spec = result['labels'][0]
     confidence = result['scores'][0]
     
@@ -152,5 +147,11 @@ def triage_issues_with_employees(issues: List[Issue], employees: List[Employee])
     """Triage issues using employees from database"""
     assignments = []
     for issue in issues:
-        assignments.append(assign_issue_with_employees(issue, employees))
+        assignment = assign_issue_with_employees(issue, employees)
+        assignments.append(assignment)
+        if assignment.assigned_to:
+            for employee in employees:
+                if employee.id == assignment.assigned_to.id:
+                    employee.active_tasks += 1
+                    break
     return assignments

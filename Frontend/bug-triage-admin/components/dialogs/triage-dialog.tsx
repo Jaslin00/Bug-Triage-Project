@@ -123,7 +123,7 @@ export function TriageDialog({ open, onOpenChange, onSuccess }: TriageDialogProp
                                 <div key={idx} className="bg-[#0f172a] rounded p-3 text-sm">
                                     <p className="text-white font-medium mb-1">{result.issue.title}</p>
                                     <p className="text-[#94a3b8] text-xs">
-                                        Assigned to: {result.assigned_to.name} ({result.reason})
+                                        Assigned to: {result.assigned_to?.name ?? "Unassigned"} ({result.reason})
                                     </p>
                                 </div>
                             ))}

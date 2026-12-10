@@ -18,3 +18,15 @@ def get_db():
         yield db
     finally:
         db.close()
+
+
+def migrate_sqlite():
+    """Serialize startup upgrades, including for pre-manual-task SQLite files."""
+    with engine.begin() as conn:
+        conn.exec_driver_sql("BEGIN IMMEDIATE")
+        Base.metadata.create_all(conn)
+        columns = {row[1] for row in conn.exec_driver_sql("PRAGMA table_info(issue_assignments)")}
+        if "is_manual" not in columns:
+            conn.exec_driver_sql("ALTER TABLE issue_assignments ADD COLUMN is_manual BOOLEAN DEFAULT 0")
+        if "parent_issue_id" not in columns:
+            conn.exec_driver_sql("ALTER TABLE issue_assignments ADD COLUMN parent_issue_id INTEGER")

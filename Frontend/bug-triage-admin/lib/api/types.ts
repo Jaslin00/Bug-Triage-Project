@@ -18,6 +18,7 @@ export interface LoginRequest {
 }
 
 export interface LoginResponse {
+    role: string
     access_token: string
     token_type: string
 }
@@ -160,6 +161,7 @@ export interface DashboardPerformance {
 }
 
 export interface SprintBoard {
+    review: Issue[]
     todo: Issue[]
     doing: Issue[]
     done: Issue[]
